@@ -5,7 +5,7 @@ import { createGame, apply, legalActions, reachable, currentPlayer, fightParts, 
 import { DIRS, exits } from './engine/board.js';
 import { tilePicture, tileBackPicture, tileBackArt, tokenPicture, tokenBackPicture, tokenBackArt, itemPicture } from './theme/art.js';
 import { Icon, Die, PlayerSheet, PlayerChip, Rules, Skills, TilePreview, Bag, ThemePicker } from './components/parts.js';
-import { play, wait, hurry, calm } from './components/motion.js';
+import { play, wait, hurry, calm, reduced } from './components/motion.js';
 import { Board } from './components/board.js';
 
 const SAVE = 'lanternfall-save-2';
@@ -30,6 +30,13 @@ const loadSide = () => { try { return Number(localStorage.getItem(SIDE.key)) || 
 const PHONE = matchMedia('(max-width: 820px) and (orientation: portrait)');
 const TOUCH = matchMedia('(hover: none)');
 
+// The label under the score: a star, a shield and a broken heart.
+const VERDICTS = {
+  win: { text: 'You win', icon: 'M10 1.500L12.600 7L18.500 7.700L14.100 11.800L15.300 17.700L10 14.700L4.700 17.700L5.900 11.800L1.500 7.700L7.400 7Z' },
+  tie: { text: 'A tie: no damage', icon: 'M10 1.500L17 4V10Q17 15.500 10 18.500Q3 15.500 3 10V4Z' },
+  lose: { text: 'You lose 1 health', icon: 'M9 17L2 10A4.700 4.700 0 0 1 9 4L7.500 8L10.500 11ZM11 17L18 10A4.700 4.700 0 0 0 11.500 3.800L10 7.800L13 10.800Z' },
+};
+
 const App = {
   components: { Icon, Die, PlayerSheet, PlayerChip, Rules, Skills, TilePreview, Bag, ThemePicker, Board },
   data: () => ({
@@ -49,6 +56,7 @@ const App = {
     hidden: '', // tile whose pieces are in the air
     held: null, // where you are dragging the tile in your hand
     rolling: null, // faces of the dice while they tumble
+    counted: null, // how many parts of your total are added up so far; null means all
     mayEnd: true,
     showHelp: false,
     showThemes: false,
@@ -75,6 +83,18 @@ const App = {
         ...reachable(this.game).map((t) => ({ type: 'move', ...t })),
         ...this.actions.filter((a) => a.type === 'explore'),
       ];
+    },
+    // Your total, part by part while it is being added up.
+    shownParts() { return this.rolling ? this.fight.parts.filter((p) => p.id !== 'dice') : this.fight.parts.slice(0, this.counted ?? undefined); },
+    tally() { return this.fight.dice && !this.rolling ? this.shownParts.reduce((sum, p) => sum + p.value, 0) : '?'; },
+    // What the dice have to do, before you roll.
+    needed() {
+      const more = this.fight.strength - this.fight.total;
+      return more < 2 ? 'Any roll wins' : more < 12 ? `Roll more than ${more} to win` : 'The dice alone are not enough here';
+    },
+    verdict() {
+      const f = this.fight;
+      return f?.dice && !this.rolling && this.counted === null ? { outcome: f.outcome, ...VERDICTS[f.outcome] } : null;
     },
     // The tile in your hand, and the ghost of it on the map once a spot is chosen.
     hand() {
@@ -169,6 +189,16 @@ const App = {
     PHONE.addEventListener('change', (e) => { this.phone = e.matches; });
     TOUCH.addEventListener('change', (e) => { this.touch = e.matches; });
   },
+  // The box with the current step grows and shrinks smoothly instead of jumping.
+  beforeUpdate() { this.tall = this.$refs.turn?.offsetHeight; },
+  updated() {
+    const box = this.$refs.turn;
+    if (!box || !this.tall || reduced()) return;
+    this.growing?.cancel();
+    const now = box.offsetHeight;
+    if (Math.abs(now - this.tall) < 3) return;
+    this.growing = box.animate([{ height: `${this.tall}px`, overflow: 'hidden' }, { height: `${now}px`, overflow: 'hidden' }], { duration: 240, easing: 'ease-out' });
+  },
   methods: {
     itemId,
     capital: (text) => text[0].toUpperCase() + text.slice(1),
@@ -255,7 +285,7 @@ const App = {
       this.busy = true;
       try { await sequence(); } finally {
         calm();
-        Object.assign(this, { busy: false, flyers: [], hidden: '', rolling: null });
+        Object.assign(this, { busy: false, flyers: [], hidden: '', rolling: null, counted: null });
         this.guardEnd();
       }
     },
@@ -349,6 +379,16 @@ const App = {
           await wait(90);
           this.rolling = [face(), face()];
         }
+        // The dice land, then every bonus is added, and only then you see how it ends.
+        this.counted = 1;
+        this.rolling = null;
+        await wait(420);
+        while (this.counted < this.fight.parts.length) {
+          this.counted += 1;
+          await wait(340);
+        }
+        this.counted = null;
+        await wait(380);
       });
     },
     resolve() {
@@ -487,7 +527,7 @@ const App = {
     <div class="grip" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Width of the side panel" :aria-valuenow="sideNow" :aria-valuemin="sideMin" :aria-valuemax="room"
       title="Drag to resize, double-click to reset" @pointerdown="grip" @dblclick="resetSide" @keydown="gripKey"></div>
     <aside>
-      <section class="turn" :style="{ '--who': info.color }" aria-live="polite" :inert="busy">
+      <section ref="turn" class="turn" :style="{ '--who': info.color }" aria-live="polite" :inert="busy">
         <template v-if="game.phase === 'over'">
           <h2>{{ winners }}</h2><p>{{ game.ending === 'boss' ? theme.say.endBoss : theme.say.endTiles }}</p>
           <ol class="ranking"><li v-for="r in game.ranking" :key="r.player"><Icon kind="pawn" :id="game.players[r.player].explorer"/><b>{{ game.players[r.player].name }}</b> <span>{{ r.points }} {{ r.points === 1 ? theme.say.chest : theme.say.chests }}, {{ r.health }} health</span></li></ol>
@@ -533,13 +573,17 @@ const App = {
 
           <template v-if="fight">
             <div class="fight"><Icon kind="token" :id="fight.guardian"/><div><h3>{{ theme.tokens[fight.guardian] }}</h3>
-              <p>Total more than {{ fight.strength }} to win. Reward: {{ theme.items[fight.loot] }}</p></div></div>
-            <div class="result"><div v-if="fight.dice" class="dice" :class="{ rolling }"><Die v-for="(d, i) in rolling ?? fight.dice" :key="i" :value="d"/></div>
-            <p v-if="rolling">Rolling…</p>
-            <ul v-else class="sum"><li v-for="p in fight.parts" :key="p.id">{{ theme.parts[p.id] }} <b>{{ p.id === 'dice' ? p.value : '+' + p.value }}</b></li></ul></div>
-            <template v-if="!rolling">
-            <p v-if="fight.dice" class="outcome" :class="fight.outcome"><strong>{{ fight.total }}</strong> against {{ fight.strength }}:
-              {{ { win: 'you win', tie: 'a tie, no damage', lose: 'you lose 1 health' }[fight.outcome] }}</p>
+              <p>Reward: {{ theme.items[fight.loot] }}</p></div></div>
+            <div class="duel" :class="verdict?.outcome">
+              <div class="dice" :class="{ rolling, blank: !fight.dice, landed: fight.dice && !rolling }"><Die v-for="(d, i) in rolling ?? fight.dice ?? [0, 0]" :key="i" :value="d"/></div>
+              <div class="score" aria-hidden="true">
+                <span class="mine"><small>You</small><b :key="tally">{{ tally }}</b></span><i>against</i>
+                <span class="theirs"><small>Enemy</small><b>{{ fight.strength }}</b></span></div>
+              <ul class="sum"><li v-for="p in shownParts" :key="p.id">{{ theme.parts[p.id] }} <b>{{ p.id === 'dice' ? p.value : '+' + p.value }}</b></li></ul>
+              <p v-if="verdict" :key="verdict.outcome" class="verdict"><svg viewBox="0 0 20 20" aria-hidden="true"><path :d="verdict.icon"/></svg><span class="unseen">{{ fight.total }} against {{ fight.strength }}: </span>{{ verdict.text }}</p>
+              <p v-else class="verdict open">{{ rolling ? 'Rolling…' : fight.dice ? 'Adding up…' : needed }}</p>
+            </div>
+            <div v-if="!busy" class="choices">
             <div v-if="oneShots.length" class="one-shots"><p>Use up a weapon? It works once.</p>
               <button v-for="w in oneShots" :key="w.id" class="with-icon" :class="{ 'primary next': w.finishes }" @click="act({ type: w.id })"><Icon kind="item" :id="w.id"/><span>{{ theme.items[w.id] }}{{ w.count > 1 ? ' (you have ' + w.count + ')' : '' }}<small>makes {{ w.total }}{{ w.wins ? ': you win' : w.total === fight.strength ? ': a tie' : ', still short' }}</small></span></button></div>
             <div class="row">
@@ -548,7 +592,7 @@ const App = {
               <button v-if="can('stoke')" @click="act({ type: 'stoke' })">Spend 1 health (+2)</button>
               <button v-if="can('resolve')" :class="{ 'primary next': settled }" @click="resolve">{{ fight.outcome === 'win' ? 'Take reward' : 'Step back' }}</button>
             </div>
-            </template>
+            </div>
           </template>
 
           <template v-if="game.phase === 'loot'"><p>Your bag is full. What do you leave here?</p>
