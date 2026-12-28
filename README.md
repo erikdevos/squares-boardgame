@@ -2,6 +2,12 @@
 
 A tile-laying dungeon game for 2 to 4 players on one screen. Vue 3, plain CSS, no build step.
 
+**Play it online: https://erikdevos.github.io/squares-boardgame/**
+
+The site is published from `main` with GitHub Pages: every push updates it within a few minutes.
+
+To run it on your own computer:
+
 ```bash
 npm start
 ```
