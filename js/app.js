@@ -1,0 +1,552 @@
+import { createApp, nextTick } from '../vendor/vue.esm-browser.prod.js';
+import { theme, THEMES, itemId } from './theme/theme.js';
+import { RULES, EXPLORERS, GUARDIANS, SINGLE_USE } from './data/rules.js';
+import { createGame, apply, legalActions, reachable, currentPlayer, fightParts, fightTotal, lastTurn, toolBonus } from './engine/game.js';
+import { DIRS, exits } from './engine/board.js';
+import { tilePicture, tileBackPicture, tileBackArt, tokenPicture, tokenBackPicture, tokenBackArt, itemPicture } from './theme/art.js';
+import { Icon, Die, PlayerSheet, Skills, TilePreview, Bag, ThemePicker } from './components/parts.js';
+import { play, wait, hurry, calm } from './components/motion.js';
+import { Board } from './components/board.js';
+
+const SAVE = 'lanternfall-save-2';
+const load = () => {
+  try {
+    // Games from before the single-use weapons: the old travel item becomes the heavy one.
+    const game = JSON.parse(localStorage.getItem(SAVE)?.replaceAll('"line"', '"blast"') ?? 'null');
+    if (game) game.log = game.log.filter((m) => m.id !== 'usedLine');
+    // Tokens are laid automatically now, so a game saved while choosing a room cannot go on.
+    return game && game.phase !== 'token' ? Object.freeze(game) : null;
+  } catch { return null; }
+};
+
+// Width of the side panel. The player can drag its edge; the choice is remembered.
+const SIDE = { key: 'lanternfall-side', start: 451, min: 340 };
+const widest = () => Math.max(SIDE.min, Math.min(820, Math.round(innerWidth * 0.6)));
+const clampSide = (px) => Math.round(Math.min(widest(), Math.max(SIDE.min, px)));
+const loadSide = () => { try { return Number(localStorage.getItem(SIDE.key)) || SIDE.start; } catch { return SIDE.start; } };
+
+const App = {
+  components: { Icon, Die, PlayerSheet, Skills, TilePreview, Bag, ThemePicker, Board },
+  data: () => ({
+    theme, EXPLORERS, RULES,
+    defs: THEMES.map((t) => t.art.defs ?? '').join(''), // gradients, shared by all drawings
+    game: null,
+    saved: load(),
+    seats: [{ name: 'Player 1', explorer: 'surveyor' }, { name: 'Player 2', explorer: 'gambler' }],
+    option: 0,
+    mode: RULES.tileLaying,
+    rot: 0, // how the player holds the new tile
+    spot: null, // where the player put it, not final yet
+    walking: false,
+    busy: false, // something is moving over the table
+    flyers: [], // pieces in the air
+    reveal: null, // the room you just laid, while its token is still in the bag
+    hidden: '', // tile whose pieces are in the air
+    held: null, // where you are dragging the tile in your hand
+    rolling: null, // faces of the dice while they tumble
+    mayEnd: true,
+    showHelp: false,
+    showThemes: false,
+    side: loadSide(), // wanted width of the side panel
+    room: widest(), // the most this window allows
+    sizing: false,
+  }),
+  computed: {
+    me() { return currentPlayer(this.game); },
+    info() { return theme.explorers[this.me.explorer]; },
+    actions() { return legalActions(this.game); },
+    here() { return this.game.tiles[`${this.me.x},${this.me.y}`]; },
+    targets() {
+      if (this.walking || this.busy || this.reveal) return [];
+      if (this.hand) {
+        return this.hand.spots.filter((s) => s !== this.ghost?.spot).map(({ x, y }) => ({ type: 'spot', x, y }));
+      }
+      return [
+        ...reachable(this.game).map((t) => ({ type: 'move', ...t })),
+        ...this.actions.filter((a) => a.type === 'explore'),
+      ];
+    },
+    // The tile in your hand, and the ghost of it on the map once a spot is chosen.
+    hand() {
+      if (this.game.phase !== 'place') return null;
+      return this.game.pending.options[this.option] ?? this.game.pending.options[0];
+    },
+    ghost() {
+      if (!this.hand) return null;
+      const { card, spots } = this.hand;
+      const spot = spots.length === 1 ? spots[0] : spots.find((s) => s.x === this.spot?.x && s.y === this.spot?.y);
+      if (!spot) return null;
+      return { x: spot.x, y: spot.y, card, spot, rot: this.fitting(card, spot, this.rot), count: spot.rotations.length };
+    },
+    stages() {
+      if (this.game.mode !== 'free') return [];
+      const now = ['draw', 'place'].includes(this.game.phase) ? 0 : this.reveal ? 1 : 2;
+      return ['Lay a tile', 'Grab a token', 'Move'].map((name, i) => ({ name, now: i === now, done: i < now }));
+    },
+    fight() {
+      if (this.game.phase !== 'fight') return null;
+      const f = this.game.pending;
+      const strength = GUARDIANS[f.guardian].strength;
+      const total = fightTotal(this.game);
+      return {
+        ...f, strength, total, parts: fightParts(this.game), loot: itemId(GUARDIANS[f.guardian].loot),
+        outcome: total > strength ? 'win' : total === strength ? 'tie' : 'lose',
+      };
+    },
+    handTiles() { return this.game.phase === 'place' ? this.game.pending.options : []; },
+    // What the room you just laid turned out to hold.
+    found() {
+      const last = this.game.log.at(-1);
+      return this.game.phase === 'move' && last?.id === 'found' && last.player === this.game.current
+        && last.round === this.game.round ? last.token : null;
+    },
+    final() { return this.game.phase !== 'over' && lastTurn(this.game); },
+    winners() {
+      const names = this.game.ranking.filter((r) => r.won).map((r) => this.game.players[r.player].name);
+      return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)} share the win` : `${names[0]} wins`;
+    },
+    // The sheet of the player whose turn it is lies on top, then the others in turn order.
+    sheets() {
+      const { players, current } = this.game;
+      return players.map((_, i) => (current + i) % players.length)
+        .map((i) => ({ i, player: players[i], bonus: toolBonus(this.game, i) }));
+    },
+    sideNow() { return Math.min(this.side, this.room); },
+    sideMin: () => SIDE.min,
+    // Nothing left to do here but end the turn.
+    onlyEnd() { return !this.targets.length && !['fight', 'open', 'pickup'].some((t) => this.can(t)); },
+    // Taking the result is the obvious step, unless a lost roll can still be improved.
+    settled() { return this.fight?.outcome === 'win' || !['reroll', 'flare', 'blast', 'stoke'].some((t) => this.can(t)); },
+    // Your single-use weapons, once the dice are down. finishes: this one alone turns the fight into a win.
+    oneShots() {
+      if (!this.fight?.dice || this.fight.outcome === 'win') return [];
+      const list = Object.entries(SINGLE_USE).filter(([id]) => this.can(id)).map(([id, bonus]) => {
+        const total = this.fight.total + bonus;
+        return { id, total, count: this.me.charges.filter((c) => c === id).length, wins: total > this.fight.strength };
+      });
+      const cheapest = list.find((w) => w.wins);
+      return list.map((w) => ({ ...w, finishes: w === cheapest }));
+    },
+    unmoved() { return this.game.mode === 'free' && this.game.steps >= RULES.steps; },
+    messages() { // the log keeps quiet about a token you have not seen yet
+      const end = this.reveal ? this.game.log.findLastIndex((m) => m.id === 'found') : this.game.log.length;
+      return this.game.log.slice(0, end).slice(-7).reverse();
+    },
+    openSeats() { return EXPLORERS.filter((e) => !this.seats.some((s) => s.explorer === e)); },
+  },
+  watch: {
+    game(g, before) {
+      if (g?.phase === 'move' && before?.phase === 'place') this.guardEnd();
+      this.option = 0;
+      this.rot = 0;
+      this.spot = null;
+      if (!g) return;
+      if (g.phase === 'over') localStorage.removeItem(SAVE);
+      else localStorage.setItem(SAVE, JSON.stringify(g));
+    },
+  },
+  mounted() {
+    window.addEventListener('keydown', this.onKey);
+    window.addEventListener('resize', () => { this.room = widest(); });
+  },
+  methods: {
+    itemId,
+    capital: (text) => text[0].toUpperCase() + text.slice(1),
+    start() {
+      const players = this.seats.map((s, i) => ({ ...s, name: s.name.trim() || `Player ${i + 1}` }));
+      this.game = Object.freeze(createGame({ players, mode: this.mode }));
+    },
+    resume() { this.game = this.saved; },
+    guardEnd() { // a double click must not end the turn by accident
+      this.mayEnd = false;
+      clearTimeout(this.endTimer);
+      this.endTimer = setTimeout(() => { this.mayEnd = true; }, 600);
+    },
+    hurry,
+    setSide(px) {
+      this.side = clampSide(px);
+      try { localStorage.setItem(SIDE.key, this.side); } catch { /* not remembered, still works */ }
+    },
+    resetSide() { this.setSide(SIDE.start); },
+    grip(e) { // drag the edge of the side panel
+      if (e.button) return;
+      e.preventDefault();
+      const bar = e.currentTarget;
+      const shift = e.clientX + this.sideNow; // keeps the edge under the pointer
+      bar.setPointerCapture(e.pointerId);
+      this.sizing = true;
+      const move = (ev) => { this.side = clampSide(shift - ev.clientX); };
+      const drop = () => {
+        for (const [type, f] of [['pointermove', move], ['pointerup', drop], ['pointercancel', drop]]) bar.removeEventListener(type, f);
+        this.sizing = false;
+        bar.blur(); // the arrow keys are for walking again
+        this.setSide(this.side);
+      };
+      for (const [type, f] of [['pointermove', move], ['pointerup', drop], ['pointercancel', drop]]) bar.addEventListener(type, f);
+    },
+    gripKey(e) {
+      const to = { ArrowLeft: this.sideNow + 20, ArrowRight: this.sideNow - 20, Home: SIDE.min, End: this.room, Enter: SIDE.start }[e.key];
+      if (!to) return;
+      e.preventDefault(); // arrow keys walk otherwise
+      this.setSide(to);
+    },
+    async unfold(panel) { // Rules or Theme, below the log
+      this[panel] = !this[panel];
+      await nextTick();
+      if (this[panel]) document.querySelector(panel === 'showHelp' ? '.help' : 'aside .themes').scrollIntoView({ block: 'nearest' });
+    },
+    quit() {
+      this.reveal = null; 
+      this.saved = load();
+      this.game = null;
+    },
+    addSeat() { this.seats.push({ name: `Player ${this.seats.length + 1}`, explorer: this.openSeats[0] }); },
+    choose(seat, explorer) { // taking someone's explorer swaps the two
+      const other = this.seats.find((s) => s.explorer === explorer);
+      if (other) other.explorer = seat.explorer;
+      seat.explorer = explorer;
+    },
+    randomise() {
+      const pool = [...EXPLORERS];
+      for (const s of this.seats) [s.explorer] = pool.splice(Math.floor(Math.random() * pool.length), 1);
+    },
+    act(action) { this.game = Object.freeze(apply(this.game, action)); },
+    can(type) { return this.actions.find((a) => a.type === type); },
+    // First rotation that fits the spot, starting from how the tile is held now.
+    fitting(card, spot, from) {
+      for (let i = 0; i < 4; i++) {
+        const fit = spot.rotations.find((r) => exits(card.shape, r) === exits(card.shape, (from + i) % 4));
+        if (fit !== undefined) return fit;
+      }
+      return spot.rotations[0];
+    },
+    rotate() {
+      if (!this.hand || this.busy) return;
+      this.rot = this.ghost
+        ? this.fitting(this.hand.card, this.ghost.spot, (this.ghost.rot + 1) % 4) : (this.rot + 1) % 4;
+    },
+
+    // ---------- things that happen on the table ----------
+
+    // Runs one sequence at a time. A click anywhere hurries it along.
+    async show(sequence) {
+      if (this.busy) return;
+      this.busy = true;
+      try { await sequence(); } finally {
+        calm();
+        Object.assign(this, { busy: false, flyers: [], hidden: '', rolling: null });
+        this.guardEnd();
+      }
+    },
+    // Pieces fly from one place to another and turn over on the way. big: hold it up in the middle first.
+    async fly(list) {
+      this.flyers = list.map((f, id) => ({ ...f, id }));
+      await nextTick();
+      const at = (r, lift = 0, grow = 1) => ({
+        transform: `translate(${r.left + r.width / 2 - 50}px, ${r.top + r.height / 2 - 50 - lift}px) scale(${(r.width * grow) / 100})`,
+      });
+      const between = (a, c) => ({
+        left: (a.left + c.left) / 2, top: (a.top + c.top) / 2, width: (a.width + c.width) / 2, height: (a.height + c.height) / 2,
+      });
+      await Promise.all(this.flyers.map(({ id, from, to, big }) => {
+        const el = document.getElementById(`flyer-${id}`);
+        const time = big ? 2000 : 750;
+        const path = big
+          ? [at(from), { ...at(big), offset: 0.28 }, { ...at(big, 0, 1.06), offset: 0.76 }, at(to)]
+          : [at(from), { ...at(between(from, to), 50, 1.15), offset: 0.5 }, at(to)];
+        const turn = [0, 0, 180, 180].map((d, i) => ({
+          transform: `rotateY(${d}deg)`, offset: (big ? [0, 0.3, 0.5, 1] : [0, 0.25, 0.8, 1])[i],
+        }));
+        return Promise.all([play(el, path, time), play(el?.firstElementChild, turn, time)]);
+      }));
+    },
+
+    // Reach into the tile bag; the tile turns over on its way to your hand.
+    draw(action) {
+      return this.show(async () => {
+        const bag = this.$refs.tileBag;
+        await bag.reach(tileBackArt(), 0.3);
+        const from = bag.heldRect();
+        this.act(action);
+        await nextTick();
+        const hands = [...document.querySelectorAll('.hand-tile')];
+        const flight = this.fly(this.handTiles.map((o, i) => ({
+          from, to: hands[i].getBoundingClientRect(), back: tileBackPicture(), front: tilePicture(o.card),
+        })));
+        await nextTick();
+        bag.letGo();
+        await flight;
+      });
+    },
+    place() {
+      if (!this.ghost || this.busy) return;
+      const { x, y, rot } = this.ghost;
+      this.act({ type: 'place', option: this.option, x, y, rot });
+      const tile = this.game.tiles[`${x},${y}`];
+      if (tile.guardian || tile.vault) this.reveal = { x, y, token: tile.guardian || 'vault' };
+    },
+    // Reach into the token bag; the token is shown to everyone and lands in the new room.
+    grabToken() {
+      return this.show(async () => {
+        const { x, y, token } = this.reveal;
+        const { tokenBag: bag, board } = this.$refs;
+        await bag.reach(tokenBackArt(), 0.48);
+        const flight = this.fly([{
+          from: bag.heldRect(), to: board.tokenRect(x, y), big: board.middle(),
+          back: tokenBackPicture(), front: tokenPicture(token, GUARDIANS[token]?.strength),
+        }]);
+        await nextTick();
+        bag.letGo();
+        await flight;
+        this.reveal = null;
+      });
+    },
+    // What you win, open or pick up goes from the map to its own place on your sheet.
+    take(action, back, front, item) {
+      return this.show(async () => {
+        const { x, y } = this.me;
+        const from = this.$refs.board.tokenRect(x, y);
+        const kind = { tool: 'tool', flare: 'item', blast: 'item', key: 'key' }[item];
+        const group = kind ? `.sheet.active .${kind}` : '.sheet.active .pile';
+        const place = (document.querySelector(`${group} li.empty`) ?? document.querySelector(`${group} li:last-child`)).getBoundingClientRect();
+        const to = { left: place.left, top: Math.min(place.top, innerHeight + 40), width: 46, height: 46 };
+        const flight = this.fly([{ from, to, back, front }]);
+        this.hidden = `${x},${y}`;
+        await flight;
+        this.act(action);
+      });
+    },
+    roll(type) {
+      return this.show(async () => {
+        const face = () => 1 + Math.floor(Math.random() * 6);
+        this.rolling = [face(), face()];
+        this.act({ type }); // the real result is fixed now; the tumbling is only for show
+        for (let i = 0; i < 8; i++) {
+          await wait(90);
+          this.rolling = [face(), face()];
+        }
+      });
+    },
+    resolve() {
+      const { outcome, guardian, strength, loot } = this.fight;
+      if (outcome !== 'win') this.act({ type: 'resolve' });
+      else this.take({ type: 'resolve' }, tokenPicture(guardian, strength), itemPicture(loot === 'treasure' ? 'vault' : loot), GUARDIANS[guardian].loot.type);
+    },
+    open() { this.take({ type: 'open' }, tokenPicture('vault'), itemPicture('vault'), 'treasure'); },
+    pickup(action) {
+      const art = itemPicture(itemId(action.item));
+      this.take(action, art, art, action.item.type);
+    },
+
+    // Pick the tile up from your hand and drag it over the map; it snaps to every spot where it fits.
+    lift(e, i) {
+      if (this.busy || e.button) return;
+      this.option = i;
+      const start = { x: e.clientX, y: e.clientY };
+      const move = (ev) => {
+        if (!this.held && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 6) return;
+        this.held = { x: ev.clientX, y: ev.clientY };
+        const cell = this.$refs.board.cellAt(ev.clientX, ev.clientY);
+        this.spot = this.hand.spots.find((s) => s.x === cell?.x && s.y === cell?.y) ?? null;
+      };
+      const drop = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', drop);
+        window.removeEventListener('pointercancel', drop);
+        if (this.held) { this.dropped = true; setTimeout(() => { this.dropped = false; }); }
+        this.held = null;
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', drop);
+      window.addEventListener('pointercancel', drop);
+    },
+    tapHand(i) { // a click turns the tile, or takes the other one
+      if (this.dropped || this.busy) return;
+      if (this.option !== i) this.option = i;
+      else this.rotate();
+    },
+
+    pick(target) {
+      if (this.busy) return;
+      if (target.type === 'spot') this.spot = target;
+      else if (target.type === 'explore') this.draw(target);
+      else if (target.path) this.walk(target.path);
+      else this.act(target);
+    },
+    async walk(path) {
+      if (this.walking) return;
+      this.walking = true;
+      for (const [i, { x, y }] of path.entries()) {
+        if (i) await new Promise((done) => setTimeout(done, 220));
+        if (this.game?.phase !== 'move') break;
+        this.act({ type: 'move', x, y });
+      }
+      this.walking = false;
+    },
+    text({ id, player, token, total }) {
+      return theme.log[id].replace('{p}', this.game.players[player].name)
+        .replace('{t}', theme.tokens[token]).replace('{n}', total);
+    },
+    onKey(e) {
+      if (!this.game || e.defaultPrevented || e.target.closest('input[type="text"], input:not([type])') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape') { this.showHelp = false; this.showThemes = false; return; }
+      const letter = e.key.toLowerCase();
+      const onButton = e.target.tagName === 'BUTTON';
+      if (this.busy) {
+        if (!e.repeat && (letter === 'd' || (e.key === 'Enter' && !onButton))) hurry();
+        return;
+      }
+      if (this.reveal) {
+        if (!e.repeat && (letter === 'd' || (e.key === 'Enter' && !onButton))) this.grabToken();
+        return;
+      }
+      if (this.game.phase === 'place') {
+        if (letter === 'r') this.rotate();
+        else if (e.key === 'Enter' && !onButton && !e.repeat) this.place();
+        return;
+      }
+      if (letter === 'd') {
+        if (this.can('draw') && !e.repeat) this.draw({ type: 'draw' });
+        return;
+      }
+      const dir = ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft'].indexOf(e.key);
+      if (this.game.phase !== 'move' || dir < 0 || this.walking) return;
+      e.preventDefault();
+      const x = this.me.x + DIRS[dir].dx;
+      const y = this.me.y + DIRS[dir].dy;
+      const target = this.actions.find((t) => ['move', 'explore'].includes(t.type) && t.x === x && t.y === y);
+      if (target) this.pick(target);
+    },
+  },
+  template: `
+  <svg class="defs" aria-hidden="true"><defs v-html="defs"></defs></svg>
+  <main v-if="!game" class="setup">
+    <h1>{{ theme.title }}</h1><p class="intro">{{ theme.intro }}</p>
+    <ThemePicker/>
+    <p v-if="saved"><button class="primary" @click="resume">Continue saved game</button></p>
+    <section v-for="(seat, i) in seats" :key="i" class="seat" :style="{ '--who': theme.explorers[seat.explorer].color }">
+      <div class="seat-head"><label>Name <input v-model="seat.name" maxlength="18"></label>
+        <button v-if="seats.length > RULES.minPlayers" @click="seats.splice(i, 1)">Remove</button></div>
+      <div class="cast" role="group" :aria-label="theme.say.cast + ' for ' + seat.name">
+        <button v-for="e in EXPLORERS" :key="e" :aria-pressed="seat.explorer === e" @click="choose(seat, e)"><Icon kind="pawn" :id="e"/>{{ theme.explorers[e].name }}</button></div>
+      <Skills :id="seat.explorer"/>
+    </section>
+    <fieldset class="modes"><legend>Laying tiles</legend>
+      <label><input type="radio" v-model="mode" value="free"> <span><b>Draw and place.</b> Start each turn by drawing a tile and laying it anywhere it connects. A new room gets its token at once. Then walk up to 4 steps.</span></label>
+      <label><input type="radio" v-model="mode" value="walk"> <span><b>Discover by walking.</b> Step through an open exit to draw a tile. It is laid where you step, and its token appears there.</span></label>
+    </fieldset>
+    <p class="row"><button v-if="seats.length < RULES.maxPlayers" @click="addSeat">Add player</button>
+      <button @click="randomise">{{ theme.say.random }}</button><button class="primary" @click="start">Start new game</button></p>
+  </main>
+
+  <div v-else class="game" :class="{ sizing }" :style="{ '--side': sideNow + 'px' }" @pointerdown.capture="busy && hurry()">
+    <Board ref="board" :game="game" :targets="targets" :ghost="busy ? null : ghost" :reveal="reveal" :hidden="reveal ? reveal.x + ',' + reveal.y : hidden" @pick="pick" @rotate="rotate">
+      <div class="table">
+        <div class="tray">
+          <button v-for="(o, i) in handTiles" :key="i" class="hand-tile" :class="{ chosen: i === option && handTiles.length > 1, away: busy || (ghost && i === option) }"
+            :aria-label="theme.tiles[o.card.kind] + ' in your hand: click to turn, drag to the map'" @pointerdown="lift($event, i)" @click="tapHand(i)">
+            <TilePreview :card="o.card" :rot="i === option ? (ghost ? ghost.rot : rot) : 0"/></button>
+        </div>
+        <div class="bags">
+          <Bag ref="tileBag" id="tiles" :label="theme.bags.tiles" :count="game.deck.length" :ready="!busy && Boolean(can('draw'))" @grab="draw({ type: 'draw' })"/>
+          <Bag ref="tokenBag" id="tokens" :label="theme.bags.tokens" :count="game.bag.length + (reveal ? 1 : 0)" :ready="!busy && Boolean(reveal)" @grab="grabToken"/>
+        </div>
+      </div>
+    </Board>
+    <div class="grip" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Width of the side panel" :aria-valuenow="sideNow" :aria-valuemin="sideMin" :aria-valuemax="room"
+      title="Drag to resize, double-click to reset" @pointerdown="grip" @dblclick="resetSide" @keydown="gripKey"></div>
+    <aside>
+      <section class="turn" :style="{ '--who': info.color }" aria-live="polite" :inert="busy">
+        <template v-if="game.phase === 'over'">
+          <h2>{{ winners }}</h2><p>{{ game.ending === 'boss' ? theme.say.endBoss : theme.say.endTiles }}</p>
+          <ol class="ranking"><li v-for="r in game.ranking" :key="r.player"><Icon kind="pawn" :id="game.players[r.player].explorer"/><b>{{ game.players[r.player].name }}</b> <span>{{ r.points }} {{ r.points === 1 ? theme.say.chest : theme.say.chests }}, {{ r.health }} health</span></li></ol>
+          <button class="primary" @click="quit">New game</button>
+        </template>
+        <template v-else>
+          <header><h2>{{ me.name }}</h2><span>{{ info.name }}</span>
+            <span class="steps" role="img" :aria-label="game.steps + ' steps left'"><i v-for="n in Math.max(RULES.steps, game.steps)" :key="n" :class="{ used: n > game.steps }"></i></span></header>
+
+          <ol v-if="stages.length" class="stages"><li v-for="s in stages" :key="s.name" :class="{ now: s.now, done: s.done }" :aria-current="s.now ? 'step' : null">{{ s.name }}</li></ol>
+
+          <p v-if="final" class="final">{{ theme.say.lastTurn }}</p>
+          <template v-if="reveal"><p>You laid a room. Reach into the token bag to find out what is inside.</p>
+            <div class="row"><button class="primary next" @click="grabToken">Grab a token (D)</button></div></template>
+          <template v-else>
+          <template v-if="game.phase === 'draw'"><p>Reach into the tile bag to extend the map.</p>
+            <div class="row"><button class="primary next" @click="draw({ type: 'draw' })">Draw a tile (D)</button></div></template>
+
+          <template v-if="game.phase === 'move'">
+            <template v-if="game.steps">
+              <div v-if="found" class="fight"><Icon kind="token" :id="found"/>
+                <div><h3>{{ capital(theme.tokens[found]) }}</h3><p>{{ found === 'vault' ? theme.say.chestFound : theme.say.enemyFound }}</p></div></div>
+              <p><b>Your move: {{ game.steps }} {{ game.steps === 1 ? 'step' : 'steps' }} left.</b> Pick any marked tile{{ game.mode === 'walk' ? ', or a + to explore' : '' }}. The number is how many steps it takes.</p>
+            </template>
+            <p v-else>No steps left. You can still use this tile.</p>
+            <div class="row">
+              <button v-if="can('fight')" class="primary next" @click="act({ type: 'fight' })">Fight {{ theme.tokens[here.guardian] }}</button>
+              <button v-if="can('open')" class="primary next" @click="open">{{ theme.say.openChest }}</button>
+              <button v-for="a in actions.filter(a => a.type === 'pickup')" :key="a.index" @click="pickup(a)">Take {{ theme.items[itemId(a.item)] }}</button>
+              <button v-if="can('craft')" @click="act({ type: 'craft' })">{{ theme.say.craft }}</button>
+              <button :class="{ 'primary next': onlyEnd }" :disabled="!mayEnd || walking" @click="act({ type: 'end' })">{{ here.kind === 'spring' ? theme.say.healEnd : unmoved ? 'End turn without moving' : 'End turn' }}</button>
+            </div>
+          </template>
+
+          <p v-if="game.phase === 'place' && busy">Drawing a tile…</p>
+          <template v-else-if="game.phase === 'place'">
+            <div class="fight"><TilePreview :card="hand.card" :rot="ghost ? ghost.rot : rot"/><div><h3>{{ theme.tiles[hand.card.kind] }}</h3>
+              <p>{{ !ghost ? 'Drag it from your hand to the map, or pick a +.' : ghost.count > 1 ? 'Click the tile to turn it, or pick another spot.' : 'It fits one way here.' }}</p></div></div>
+            <div v-if="handTiles.length > 1" class="row"><button v-for="(o, i) in handTiles" :key="i" :aria-pressed="option === i" @click="option = i">Tile {{ i + 1 }}: {{ theme.tiles[o.card.kind] }}</button></div>
+            <div class="row"><button v-if="!ghost || ghost.count > 1" @click="rotate">Rotate (R)</button><button v-if="ghost" class="primary next" @click="place">Place tile (Enter)</button></div>
+          </template>
+
+          <template v-if="fight">
+            <div class="fight"><Icon kind="token" :id="fight.guardian"/><div><h3>{{ theme.tokens[fight.guardian] }}</h3>
+              <p>Total more than {{ fight.strength }} to win. Reward: {{ theme.items[fight.loot] }}</p></div></div>
+            <div v-if="fight.dice" class="dice" :class="{ rolling }"><Die v-for="(d, i) in rolling ?? fight.dice" :key="i" :value="d"/></div>
+            <p v-if="rolling">Rolling…</p>
+            <template v-else>
+            <ul class="sum"><li v-for="p in fight.parts" :key="p.id">{{ theme.parts[p.id] }} <b>{{ p.id === 'dice' ? p.value : '+' + p.value }}</b></li></ul>
+            <p v-if="fight.dice" class="outcome" :class="fight.outcome"><strong>{{ fight.total }}</strong> against {{ fight.strength }}:
+              {{ { win: 'you win', tie: 'a tie, no damage', lose: 'you lose 1 health' }[fight.outcome] }}</p>
+            <div v-if="oneShots.length" class="one-shots"><p>Use up a weapon? It works once.</p>
+              <button v-for="w in oneShots" :key="w.id" class="with-icon" :class="{ 'primary next': w.finishes }" @click="act({ type: w.id })"><Icon kind="item" :id="w.id"/><span>{{ theme.items[w.id] }}{{ w.count > 1 ? ' (you have ' + w.count + ')' : '' }}<small>makes {{ w.total }}{{ w.wins ? ': you win' : w.total === fight.strength ? ': a tie' : ', still short' }}</small></span></button></div>
+            <div class="row">
+              <button v-if="can('roll')" class="primary next" @click="roll('roll')">Roll dice</button>
+              <button v-if="can('reroll')" @click="roll('reroll')">Reroll both</button>
+              <button v-if="can('stoke')" @click="act({ type: 'stoke' })">Spend 1 health (+2)</button>
+              <button v-if="can('resolve')" :class="{ 'primary next': settled }" @click="resolve">{{ fight.outcome === 'win' ? 'Take reward' : 'Step back' }}</button>
+            </div>
+            </template>
+          </template>
+
+          <template v-if="game.phase === 'loot'"><p>Your bag is full. What do you leave here?</p>
+            <div class="row"><button v-for="(c, i) in game.pending.choices" :key="i" class="with-icon" @click="act({ type: 'leave', index: i })"><Icon kind="item" :id="itemId(c)"/>{{ theme.items[itemId(c)] }}</button></div></template>
+
+          <template v-if="game.phase === 'static'"><p>{{ theme.say.curse }}</p>
+            <div class="row"><button v-for="i in game.pending.targets" :key="i" @click="act({ type: 'static', player: i })">{{ game.players[i].name }}</button>
+              <button @click="act({ type: 'static', player: null })">Nobody new</button></div></template>
+          </template>
+        </template>
+      </section>
+
+      <section class="players" aria-label="Players"><PlayerSheet v-for="s in sheets" :key="s.player.explorer" :player="s.player" :active="s.i === game.current" :has-static="game.staticOn === s.i" :bonus="s.bonus"/></section>
+      <section class="log"><h3>Log</h3><ul><li v-for="(m, i) in messages" :key="game.log.length - i">{{ text(m) }}</li></ul></section>
+      <footer class="row"><span>Round {{ game.round }}</span>
+        <button @click="unfold('showHelp')" :aria-expanded="showHelp">Rules</button>
+        <button @click="unfold('showThemes')" :aria-expanded="showThemes">Theme</button><button :disabled="busy" @click="quit">Menu</button></footer>
+      <ThemePicker v-if="showThemes" :disabled="busy"/>
+      <section v-if="showHelp" class="help">
+        <p v-if="game.mode === 'free'"><b>Your turn.</b> Draw a tile and lay it anywhere it connects. A room gets a token at once. Then walk up to {{ RULES.steps }} steps along open paths. An enemy blocks the way until it is beaten.</p>
+        <p><b>Goal.</b> {{ theme.say.goal }}</p>
+        <p><b>The game ends</b> {{ theme.say.ending }}</p>
+        <p><b>Fight.</b> {{ theme.say.fight }}</p>
+        <p><b>Your turn ends</b> {{ theme.say.ends }}</p>
+        <p><b>{{ theme.say.gates }}</b> {{ theme.say.gatesHelp }}</p>
+      </section>
+    </aside>
+    <div v-for="f in flyers" :key="f.id" :id="'flyer-' + f.id" class="flyer" aria-hidden="true"><div class="card"><div class="face" v-html="f.back"></div><div class="face front" v-html="f.front"></div></div></div>
+    <div v-if="held && !ghost" class="held" :style="{ transform: 'translate(' + (held.x - 48) + 'px,' + (held.y - 48) + 'px)' }"><TilePreview :card="hand.card" :rot="rot"/></div>
+  </div>`,
+};
+
+createApp(App).mount('#app');

@@ -1,0 +1,51 @@
+:root {
+  color-scheme: dark;
+  --deep: #081a20;
+  --panel: #0f2b33;
+  --raised: #17424b;
+  --line: #2b616b;
+  --paper: #ece4d0;
+  --muted: #a9bdba;
+  --accent: #d9ab5a;
+  --good: #7fd6cd;
+  --bad: #ff9a80;
+  --who: var(--accent);
+  --on-accent: #1d1605;
+  --accent-hover: #ecc47c;
+  --ink: #0b2027;
+  --piece: var(--paper);
+  --die: var(--paper);
+  --heart: #ff7a5c;
+  --heart-empty: #6f9197;
+  --heart-back: #f7d9cf;
+  --curse: #f3d489;
+  --tool: #e08a3c;
+  --item: #5fb0d3;
+  --key: #d9ab5a;
+  --hint-invert: 1;
+  --display: "Iowan Old Style", Palatino, Georgia, serif;
+  --page: none;
+  --table: radial-gradient(circle at 45% 40%, #ffcf8a38, #0000 45%, #000000a6 100%),
+    repeating-linear-gradient(90deg, #0000 0 210px, #0000003d 210px 212px),
+    repeating-linear-gradient(0deg, #4a3122 0 64px, #432b1e 64px 128px, #24160e 128px 130px);
+  font: 16px/1.45 "Avenir Next", "Segoe UI", system-ui, sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; min-height: 100dvh; background: var(--page) var(--deep); color: var(--paper); }
+h1, h2, h3, p, ul, ol { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+h1, h2 { font-family: var(--display); line-height: 1.1; font-weight: 600; }
+button, input { font: inherit; color: inherit; }
+button {
+  min-height: 40px; padding: 6px 14px; cursor: pointer;
+  background: var(--raised); border: 1px solid var(--line); border-radius: 6px;
+  &:hover { border-color: var(--accent); }
+  &[aria-pressed="true"] { border-color: var(--who); box-shadow: inset 0 0 0 1px var(--who); }
+  &.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  &.primary:hover { background: var(--accent-hover); }
+}
+input { padding: 7px 10px; background: var(--deep); border: 1px solid var(--line); border-radius: 6px; }
+:focus-visible { outline: 3px solid var(--paper); outline-offset: 2px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.icon { width: 40px; height: 40px; flex: none; overflow: visible; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
