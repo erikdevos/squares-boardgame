@@ -139,12 +139,12 @@ aside footer { color: var(--muted); font-size: 14px; & span { margin-right: auto
 .defs { position: absolute; width: 0; height: 0; }
 .themes {
   margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px;
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
   & legend { padding: 0 6px; color: var(--accent); }
   & label { position: relative; display: grid; gap: 6px; padding: 8px; cursor: pointer; border: 2px solid var(--line); border-radius: 8px; }
   & label:hover { border-color: var(--accent); }
   & label:has(:checked) { border-color: var(--accent); background: var(--raised); }
   & label:has(:focus-visible) { outline: 3px solid var(--paper); outline-offset: 2px; }
   & input { position: absolute; opacity: 0; }
-  & svg { display: block; width: 100%; max-height: 120px; }
+  & svg { display: block; width: 100%; max-height: 92px; }
 }

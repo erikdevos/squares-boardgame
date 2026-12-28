@@ -2,12 +2,14 @@
 // can switch at any moment. A new theme is a folder like diving/, an entry here and a block in css/themes.css.
 import { shallowReactive } from '../../vendor/vue.esm-browser.prod.js';
 import { fantasy } from './fantasy/texts.js';
+import { tomb } from './tomb/texts.js';
+import { station } from './station/texts.js';
 import { diving } from './diving/texts.js';
 import { neon } from './neon/texts.js';
 import { dev } from './dev/texts.js';
 
 // The first one is the default.
-export const THEMES = [fantasy, diving, neon, dev];
+export const THEMES = [fantasy, tomb, station, diving, neon, dev];
 const KEY = 'lanternfall-theme-2';
 
 export const theme = shallowReactive({ ...THEMES[0] });

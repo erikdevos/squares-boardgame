@@ -131,7 +131,7 @@ js/
   app.js        starts Vue
   engine/       state, tiles, movement, combat, turn, abilities, random
   data/         tiles.js, tokens.js, explorers.js   (numbers and counts)
-  theme/        theme.js, art.js, fantasy/, diving/, neon/, dev/    (names, texts, drawings per theme)
+  theme/        theme.js, art.js, fantasy/, tomb/, station/, diving/, neon/, dev/    (names, texts, drawings per theme)
   components/   board, tile, player panel, combat dialog, setup, score
 assets/         tiles, explorers, enemies, items, ui
 vendor/         Vue
@@ -148,7 +148,7 @@ tests/
   tokens and tiles that turn over, tumbling dice, loot that moves to your bag. A click or D skips
   ahead, and the "reduce motion" setting of your computer turns the movement off.
 - [ ] **Playtest.** Play a few games and note what feels slow, unfair or unclear.
-- [x] **Themes.** Fantasy castle (default), Deep sea, Neon city and a plain Dev theme, to choose on the start screen or during a game. Looks only: the rules are shared.
+- [x] **Themes.** Fantasy castle (default), Egyptian tomb, Space station, Deep sea, Neon city and a plain Dev theme, to choose on the start screen or during a game. Looks only: the rules are shared.
 - [x] **Player sheet.** Portrait, hearts, a place per kind of item, skills with icons, and a pile of won chests.
 - [x] **Clear turns.** The next step, the current player and their pawn pulse. The side panel can be resized.
 - [x] **Online.** Published from `main` with GitHub Pages: https://erikdevos.github.io/squares-boardgame/

@@ -1,10 +1,12 @@
 # Checklist: context and visuals
 
-The game has four themes, each with its own original drawings and texts:
+The game has six themes, each with its own original drawings and texts:
 
 | Theme | Folder | Setting |
 | --- | --- | --- |
 | Fantasy castle ("Mosswall Castle"), the default | `js/theme/fantasy/` | A gray stone castle overgrown with leaves and branches |
+| Egyptian tomb ("Tomb of the Silent Sun") | `js/theme/tomb/` | A painted sandstone tomb in lapis, gold and turquoise |
+| Space station ("Station Ombra") | `js/theme/station/` | A silent station in cool gray and orange, overgrown by a glowing plant |
 | Deep sea ("Lanternfall") | `js/theme/diving/` | A sunken observatory in brass and sea green |
 | Dev ("Dev mode") | `js/theme/dev/` | No theme: gray shapes and labels that say what a piece does |
 | Neon city ("Halogen Row") | `js/theme/neon/` | A locked-down city at night in yellow, pink and cyan |

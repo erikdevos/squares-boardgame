@@ -68,7 +68,7 @@
   /* Start screen. */
   .setup { padding: calc(28px + env(safe-area-inset-top)) 14px 0; gap: 14px; & h1 { font-size: 40px; } }
   .intro { font-size: 16px; }
-  .themes { grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 8px 10px 10px; & label { padding: 5px; gap: 4px; align-content: start; font-size: 12px; line-height: 1.2; } & input { inset: 0; } }
+  .themes { grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 8px 10px 10px; & label { padding: 5px; gap: 4px; align-content: start; font-size: 12px; line-height: 1.2; } & input { inset: 0; } }
   .seat { padding: 12px; }
   .seat-head input { width: 150px; }
   .cast { grid-template-columns: repeat(3, 1fr); gap: 6px; & button { padding: 6px 2px; font-size: 14px; } }
