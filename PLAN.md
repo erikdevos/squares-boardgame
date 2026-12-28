@@ -126,7 +126,7 @@ rules engine is the same either way.
 
 ```
 index.html
-css/            base.css, board.css, panels.css
+css/            base.css, board.css, panels.css, themes.css, phone.css
 js/
   app.js        starts Vue
   engine/       state, tiles, movement, combat, turn, abilities, random
@@ -151,6 +151,9 @@ tests/
 - [x] **Themes.** Fantasy castle (default), Deep sea, Neon city and a plain Dev theme, to choose on the start screen or during a game. Looks only: the rules are shared.
 - [x] **Player sheet.** Portrait, hearts, a place per kind of item, skills with icons, and a pile of won chests.
 - [x] **Clear turns.** The next step, the current player and their pawn pulse. The side panel can be resized.
+- [x] **Online.** Published from `main` with GitHub Pages: https://erikdevos.github.io/squares-boardgame/
+- [x] **Phone.** Held upright, the map fills the screen. Players are small chips on top, the current step sits in a dock
+  below, and sheets, log, rules and theme open in a drawer. Pinch to zoom, drag to move (`css/phone.css`).
 - [ ] **Your own art.** Replace names, texts and drawings per theme using [ASSETS.md](ASSETS.md).
 - [x] **Endings.** Boss beaten or tiles run out, with a score screen.
 - [ ] **Balance, last.** Two rounds done after playtests (first no keys, then too many keys and chests). See below.
@@ -190,5 +193,5 @@ The first version uses these defaults. All of them can still change.
 | Framework | Vue 3, no build step |
 | Players | 2 to 4 on one device |
 | Language on screen | English, with all texts in one file |
-| Main device | Laptop and tablet; phone later |
+| Main device | Laptop, tablet, and phones held upright |
 | Choosing explorers | Players choose, with a random button |

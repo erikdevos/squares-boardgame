@@ -98,11 +98,12 @@ export const Skills = {
 // chests won so far. Whoever is waiting has a small one, which opens with a click.
 export const PlayerSheet = {
   components: { Icon, Hearts, Skills },
-  props: { player: Object, active: Boolean, hasStatic: Boolean, bonus: Number },
+  props: { player: Object, active: Boolean, hasStatic: Boolean, bonus: Number, full: Boolean }, // full: always open
   data: () => ({ open: false, max: RULES.health, theme }),
   computed: {
     info() { return theme.explorers[this.player.explorer]; },
     portrait() { return portraitArt(this.player.explorer); },
+    shown() { return this.active || this.full || this.open; },
     points() { return score(this.player); },
     unit() { return this.points === 1 ? theme.say.chest : theme.say.chests; },
     // Empty places show a faint picture of what belongs there.
@@ -121,12 +122,12 @@ export const PlayerSheet = {
     value: (id) => id.match(/^tool-(\d)/)?.[1] ?? SINGLE_USE[id],
     help: (slot, group) => (slot.empty ? `Empty place: ${group.name.toLowerCase()}` : [theme.items[slot.id], theme.itemHelp[slot.id]].filter(Boolean).join(': ')),
   },
-  template: `<article class="sheet" :class="{ active, small: !active && !open }" :style="{ '--who': info.color }" :aria-current="active">
-    <component :is="active ? 'header' : 'button'" class="sheet-head" :aria-expanded="active ? null : open" @click="active || (open = !open)">
+  template: `<article class="sheet" :class="{ active, small: !shown }" :style="{ '--who': info.color }" :aria-current="active">
+    <component :is="active || full ? 'header' : 'button'" class="sheet-head" :aria-expanded="active || full ? null : open" @click="active || full || (open = !open)">
       <Icon kind="pawn" :id="player.explorer"/><span class="who"><b>{{ player.name }}</b><small>{{ info.name }}</small></span><span v-if="active" class="now-playing">Playing now</span>
-      <Hearts v-if="!active && !open" :value="player.health"/><span v-if="hasStatic && !active && !open" class="static">{{ theme.say.cursedShort }}</span>
+      <Hearts v-if="!shown" :value="player.health"/><span v-if="hasStatic && !shown" class="static">{{ theme.say.cursedShort }}</span>
       <span class="points"><strong>{{ points }}</strong> {{ unit }}</span></component>
-    <template v-if="active || open">
+    <template v-if="shown">
       <div class="plate">
         <div class="self"><svg class="portrait" viewBox="0 0 120 150" role="img" :aria-label="info.name" v-html="portrait"></svg>
           <p class="bonus"><b>+{{ bonus }}</b> in every fight</p></div>
@@ -143,4 +144,33 @@ export const PlayerSheet = {
         <li v-if="!won.length" class="none">{{ theme.say.noChests }}</li></ul>
     </template>
   </article>`,
+};
+
+// Everyone at a glance on a phone: who plays, health and chests. A tap opens the sheet.
+export const PlayerChip = {
+  components: { Icon },
+  props: { player: Object, active: Boolean, hasStatic: Boolean },
+  computed: {
+    info() { return theme.explorers[this.player.explorer]; },
+    points() { return score(this.player); },
+    label() {
+      return `${this.player.name}, ${this.info.name}${this.active ? ', playing now' : ''}: ${this.player.health} health, ${this.points} ${this.points === 1 ? theme.say.chest : theme.say.chests}${this.hasStatic ? `, ${theme.say.cursedShort.toLowerCase()}` : ''}. Open sheet`;
+    },
+  },
+  template: `<button class="chip" :class="{ active, cursed: hasStatic }" :style="{ '--who': info.color }" :aria-label="label" :aria-current="active">
+    <Icon kind="pawn" :id="player.explorer"/><span class="tally"><span><svg viewBox="0 0 20 18" aria-hidden="true"><path d="M10 17L2 9A4.700 4.700 0 0 1 10 4A4.700 4.700 0 0 1 18 9Z"/></svg>{{ player.health }}</span><span><Icon kind="item" id="vault"/>{{ points }}</span></span></button>`,
+};
+
+// The rules in short, below the log or in the menu on a phone.
+export const Rules = {
+  props: { mode: String },
+  data: () => ({ theme, RULES }),
+  template: `<section class="help">
+    <p v-if="mode === 'free'"><b>Your turn.</b> Draw a tile and lay it anywhere it connects. A room gets a token at once. Then walk up to {{ RULES.steps }} steps along open paths. An enemy blocks the way until it is beaten.</p>
+    <p><b>Goal.</b> {{ theme.say.goal }}</p>
+    <p><b>The game ends</b> {{ theme.say.ending }}</p>
+    <p><b>Fight.</b> {{ theme.say.fight }}</p>
+    <p><b>Your turn ends</b> {{ theme.say.ends }}</p>
+    <p><b>{{ theme.say.gates }}</b> {{ theme.say.gatesHelp }}</p>
+  </section>`,
 };

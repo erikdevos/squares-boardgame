@@ -30,20 +30,20 @@
 .pawn { pointer-events: none; transition: transform .25s; &.active > g { animation: bob 1.6s ease-in-out infinite; } }
 .zoom { position: absolute; left: 16px; top: 16px; display: flex; gap: 6px; & button { width: 44px; padding: 0; font-size: 20px; } }
 @keyframes bob { 50% { transform: translateY(-3px); } }
-@media (max-width: 820px) { .game { grid-template: 55dvh auto / 1fr; height: auto; } .grip { display: none; } }
 
 /* Whose turn it is, on the map: a ring under the pawn that keeps rippling. */
 .spot-ring { fill: color-mix(in srgb, var(--who) 45%, transparent); stroke: var(--who); stroke-width: 3.2; transform-box: fill-box; transform-origin: center; }
 .spot-ring.wave { fill: none; animation: ripple 1.8s ease-out infinite; }
 @keyframes ripple { from { transform: scale(1); opacity: 1; } 55% { opacity: .8; } to { transform: scale(2.3); opacity: 0; } }
 .target > rect { animation: breathe 1.8s ease-in-out infinite; }
-.target:hover > rect, .target:focus-visible > rect { animation: none; }
+@media (hover: hover) { .target:hover > rect { animation: none; } }
+.target:focus-visible > rect { animation: none; }
 @keyframes breathe { 50% { opacity: .3; } }
 
 .target.spot rect { stroke: var(--good); fill: color-mix(in srgb, var(--good) 13%, transparent); }
 .target.spot path { stroke: var(--good); }
 .target.spot:hover rect { fill: color-mix(in srgb, var(--good) 40%, transparent); }
-.zoom .wide { width: auto; padding: 0 12px; font-size: 15px; }
+.zoom .wide { width: auto; padding: 0 12px; font-size: 15px; & svg { display: none; } }
 .shadows { fill: #0000006b; pointer-events: none; }
 .laid { animation: land .32s ease-out; }
 @keyframes land { from { transform: translateY(-9px) scale(1.14); } 70% { transform: scale(.985); } }

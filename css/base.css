@@ -44,6 +44,9 @@ button {
   &.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
   &.primary:hover { background: var(--accent-hover); }
 }
+kbd { font: inherit; }
+@media (hover: none) { kbd { display: none; } }
+button { touch-action: manipulation; -webkit-tap-highlight-color: #0000; }
 input { padding: 7px 10px; background: var(--deep); border: 1px solid var(--line); border-radius: 6px; }
 :focus-visible { outline: 3px solid var(--paper); outline-offset: 2px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

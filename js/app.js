@@ -4,7 +4,7 @@ import { RULES, EXPLORERS, GUARDIANS, SINGLE_USE } from './data/rules.js';
 import { createGame, apply, legalActions, reachable, currentPlayer, fightParts, fightTotal, lastTurn, toolBonus } from './engine/game.js';
 import { DIRS, exits } from './engine/board.js';
 import { tilePicture, tileBackPicture, tileBackArt, tokenPicture, tokenBackPicture, tokenBackArt, itemPicture } from './theme/art.js';
-import { Icon, Die, PlayerSheet, Skills, TilePreview, Bag, ThemePicker } from './components/parts.js';
+import { Icon, Die, PlayerSheet, PlayerChip, Rules, Skills, TilePreview, Bag, ThemePicker } from './components/parts.js';
 import { play, wait, hurry, calm } from './components/motion.js';
 import { Board } from './components/board.js';
 
@@ -21,12 +21,17 @@ const load = () => {
 
 // Width of the side panel. The player can drag its edge; the choice is remembered.
 const SIDE = { key: 'lanternfall-side', start: 451, min: 340 };
-const widest = () => Math.max(SIDE.min, Math.min(820, Math.round(innerWidth * 0.6)));
+const widest = () => Math.max(SIDE.min, Math.min(820, Math.round(innerWidth * (innerHeight < 500 ? 0.42 : 0.6))));
 const clampSide = (px) => Math.round(Math.min(widest(), Math.max(SIDE.min, px)));
 const loadSide = () => { try { return Number(localStorage.getItem(SIDE.key)) || SIDE.start; } catch { return SIDE.start; } };
 
+// A phone held upright: the map fills the screen and the sheets stay away until you ask for them.
+// The same condition is in the style sheets.
+const PHONE = matchMedia('(max-width: 820px) and (orientation: portrait)');
+const TOUCH = matchMedia('(hover: none)');
+
 const App = {
-  components: { Icon, Die, PlayerSheet, Skills, TilePreview, Bag, ThemePicker, Board },
+  components: { Icon, Die, PlayerSheet, PlayerChip, Rules, Skills, TilePreview, Bag, ThemePicker, Board },
   data: () => ({
     theme, EXPLORERS, RULES,
     defs: THEMES.map((t) => t.art.defs ?? '').join(''), // gradients, shared by all drawings
@@ -50,11 +55,16 @@ const App = {
     side: loadSide(), // wanted width of the side panel
     room: widest(), // the most this window allows
     sizing: false,
+    phone: PHONE.matches,
+    touch: TOUCH.matches,
+    drawer: null, // on a phone: 'menu', or the number of the player whose sheet is open
   }),
   computed: {
     me() { return currentPlayer(this.game); },
     info() { return theme.explorers[this.me.explorer]; },
     actions() { return legalActions(this.game); },
+    tap() { return this.touch ? 'Tap' : 'Click'; },
+    gear() { return [...this.me.tools.map((value) => itemId({ type: 'tool', value })), ...this.me.charges, ...Array(this.me.keys).fill('key')]; },
     here() { return this.game.tiles[`${this.me.x},${this.me.y}`]; },
     targets() {
       if (this.walking || this.busy || this.reveal) return [];
@@ -113,6 +123,8 @@ const App = {
     },
     sideNow() { return Math.min(this.side, this.room); },
     sideMin: () => SIDE.min,
+    // Steps where nothing on the map can be used. A phone then keeps the space for the choices.
+    focused() { return ['fight', 'loot', 'static', 'over'].includes(this.game.phase); },
     // Nothing left to do here but end the turn.
     onlyEnd() { return !this.targets.length && !['fight', 'open', 'pickup'].some((t) => this.can(t)); },
     // Taking the result is the obvious step, unless a lost roll can still be improved.
@@ -135,6 +147,12 @@ const App = {
     openSeats() { return EXPLORERS.filter((e) => !this.seats.some((s) => s.explorer === e)); },
   },
   watch: {
+    async drawer(now, before) {
+      if (now === null || before !== null) return;
+      await nextTick();
+      this.$refs.drawer?.showModal();
+    },
+    phone() { this.drawer = null; },
     game(g, before) {
       if (g?.phase === 'move' && before?.phase === 'place') this.guardEnd();
       this.option = 0;
@@ -148,6 +166,8 @@ const App = {
   mounted() {
     window.addEventListener('keydown', this.onKey);
     window.addEventListener('resize', () => { this.room = widest(); });
+    PHONE.addEventListener('change', (e) => { this.phone = e.matches; });
+    TOUCH.addEventListener('change', (e) => { this.touch = e.matches; });
   },
   methods: {
     itemId,
@@ -193,10 +213,11 @@ const App = {
     async unfold(panel) { // Rules or Theme, below the log
       this[panel] = !this[panel];
       await nextTick();
-      if (this[panel]) document.querySelector(panel === 'showHelp' ? '.help' : 'aside .themes').scrollIntoView({ block: 'nearest' });
+      if (this[panel]) document.querySelector(panel === 'showHelp' ? 'aside .help' : 'aside .themes').scrollIntoView({ block: 'nearest' });
     },
     quit() {
-      this.reveal = null; 
+      this.reveal = null;
+      this.drawer = null;
       this.saved = load();
       this.game = null;
     },
@@ -308,8 +329,11 @@ const App = {
         const from = this.$refs.board.tokenRect(x, y);
         const kind = { tool: 'tool', flare: 'item', blast: 'item', key: 'key' }[item];
         const group = kind ? `.sheet.active .${kind}` : '.sheet.active .pile';
-        const place = (document.querySelector(`${group} li.empty`) ?? document.querySelector(`${group} li:last-child`)).getBoundingClientRect();
-        const to = { left: place.left, top: Math.min(place.top, innerHeight + 40), width: 46, height: 46 };
+        const place = document.querySelector(this.phone ? '.chip.active .icon' : `${group} li.empty`)
+          ?? document.querySelector(`${group} li:last-child`);
+        const box = place.getBoundingClientRect();
+        const size = this.phone ? box.width : 46;
+        const to = { left: box.left, top: Math.min(box.top, innerHeight + 40), width: size, height: size };
         const flight = this.fly([{ from, to, back, front }]);
         this.hidden = `${x},${y}`;
         await flight;
@@ -343,13 +367,16 @@ const App = {
       if (this.busy || e.button) return;
       this.option = i;
       const start = { x: e.clientX, y: e.clientY };
+      const above = e.pointerType === 'mouse' ? 0 : 60; // your finger must not cover the tile
       const move = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
         if (!this.held && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 6) return;
-        this.held = { x: ev.clientX, y: ev.clientY };
-        const cell = this.$refs.board.cellAt(ev.clientX, ev.clientY);
+        this.held = { x: ev.clientX, y: ev.clientY - above };
+        const cell = this.$refs.board.cellAt(ev.clientX, ev.clientY - above);
         this.spot = this.hand.spots.find((s) => s.x === cell?.x && s.y === cell?.y) ?? null;
       };
-      const drop = () => {
+      const drop = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', drop);
         window.removeEventListener('pointercancel', drop);
@@ -388,7 +415,7 @@ const App = {
         .replace('{t}', theme.tokens[token]).replace('{n}', total);
     },
     onKey(e) {
-      if (!this.game || e.defaultPrevented || e.target.closest('input[type="text"], input:not([type])') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!this.game || this.drawer !== null || e.defaultPrevented || e.target.closest('input[type="text"], input:not([type])') || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape') { this.showHelp = false; this.showThemes = false; return; }
       const letter = e.key.toLowerCase();
       const onButton = e.target.tagName === 'BUTTON';
@@ -435,16 +462,20 @@ const App = {
       <label><input type="radio" v-model="mode" value="free"> <span><b>Draw and place.</b> Start each turn by drawing a tile and laying it anywhere it connects. A new room gets its token at once. Then walk up to 4 steps.</span></label>
       <label><input type="radio" v-model="mode" value="walk"> <span><b>Discover by walking.</b> Step through an open exit to draw a tile. It is laid where you step, and its token appears there.</span></label>
     </fieldset>
-    <p class="row"><button v-if="seats.length < RULES.maxPlayers" @click="addSeat">Add player</button>
+    <p class="row launch"><button v-if="seats.length < RULES.maxPlayers" @click="addSeat">Add player</button>
       <button @click="randomise">{{ theme.say.random }}</button><button class="primary" @click="start">Start new game</button></p>
   </main>
 
-  <div v-else class="game" :class="{ sizing }" :style="{ '--side': sideNow + 'px' }" @pointerdown.capture="busy && hurry()">
-    <Board ref="board" :game="game" :targets="targets" :ghost="busy ? null : ghost" :reveal="reveal" :hidden="reveal ? reveal.x + ',' + reveal.y : hidden" @pick="pick" @rotate="rotate">
+  <div v-else class="game" :class="{ sizing, focused }" :style="{ '--side': sideNow + 'px' }" @pointerdown.capture="busy && hurry()">
+    <nav v-if="phone" class="chips" aria-label="Players">
+      <PlayerChip v-for="(p, i) in game.players" :key="p.explorer" :player="p" :active="i === game.current && game.phase !== 'over'" :has-static="game.staticOn === i" :disabled="busy" @click="drawer = i"/>
+      <button class="more" aria-label="Menu: log, rules and theme" :disabled="busy" @click="drawer = 'menu'"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5H18M2 10H18M2 15H18"/></svg></button></nav>
+    <Board ref="board" :game="game" :bare="focused" :targets="targets" :ghost="busy ? null : ghost" :reveal="reveal" :hidden="reveal ? reveal.x + ',' + reveal.y : hidden" @pick="pick" @rotate="rotate">
+      <p v-if="phone && messages.length" class="ticker" aria-hidden="true">{{ text(messages[0]) }}</p>
       <div class="table">
         <div class="tray">
           <button v-for="(o, i) in handTiles" :key="i" class="hand-tile" :class="{ chosen: i === option && handTiles.length > 1, away: busy || (ghost && i === option) }"
-            :aria-label="theme.tiles[o.card.kind] + ' in your hand: click to turn, drag to the map'" @pointerdown="lift($event, i)" @click="tapHand(i)">
+            :aria-label="theme.tiles[o.card.kind] + ' in your hand: ' + tap.toLowerCase() + ' to turn, drag to the map'" @pointerdown="lift($event, i)" @click="tapHand(i)">
             <TilePreview :card="o.card" :rot="i === option ? (ghost ? ghost.rot : rot) : 0"/></button>
         </div>
         <div class="bags">
@@ -463,23 +494,24 @@ const App = {
           <button class="primary" @click="quit">New game</button>
         </template>
         <template v-else>
-          <header><h2>{{ me.name }}</h2><span>{{ info.name }}</span>
+          <header><h2>{{ me.name }}</h2><span class="role">{{ info.name }}</span>
+            <button v-if="phone && gear.length" class="gear" :aria-label="'Your gear: ' + gear.map((id) => theme.items[id]).join(', ') + '. Open sheet'" @click="drawer = game.current"><Icon v-for="(id, i) in gear" :key="i" kind="item" :id="id"/></button>
             <span class="steps" role="img" :aria-label="game.steps + ' steps left'"><i v-for="n in Math.max(RULES.steps, game.steps)" :key="n" :class="{ used: n > game.steps }"></i></span></header>
 
           <ol v-if="stages.length" class="stages"><li v-for="s in stages" :key="s.name" :class="{ now: s.now, done: s.done }" :aria-current="s.now ? 'step' : null">{{ s.name }}</li></ol>
 
           <p v-if="final" class="final">{{ theme.say.lastTurn }}</p>
           <template v-if="reveal"><p>You laid a room. Reach into the token bag to find out what is inside.</p>
-            <div class="row"><button class="primary next" @click="grabToken">Grab a token (D)</button></div></template>
+            <div class="row"><button class="primary next" @click="grabToken">Grab a token<kbd> (D)</kbd></button></div></template>
           <template v-else>
           <template v-if="game.phase === 'draw'"><p>Reach into the tile bag to extend the map.</p>
-            <div class="row"><button class="primary next" @click="draw({ type: 'draw' })">Draw a tile (D)</button></div></template>
+            <div class="row"><button class="primary next" @click="draw({ type: 'draw' })">Draw a tile<kbd> (D)</kbd></button></div></template>
 
           <template v-if="game.phase === 'move'">
             <template v-if="game.steps">
-              <div v-if="found" class="fight"><Icon kind="token" :id="found"/>
+              <div v-if="found && !phone" class="fight"><Icon kind="token" :id="found"/>
                 <div><h3>{{ capital(theme.tokens[found]) }}</h3><p>{{ found === 'vault' ? theme.say.chestFound : theme.say.enemyFound }}</p></div></div>
-              <p><b>Your move: {{ game.steps }} {{ game.steps === 1 ? 'step' : 'steps' }} left.</b> Pick any marked tile{{ game.mode === 'walk' ? ', or a + to explore' : '' }}. The number is how many steps it takes.</p>
+              <p><b>Your move: {{ game.steps }} {{ game.steps === 1 ? 'step' : 'steps' }} left.</b> {{ phone ? 'Tap a' : 'Pick any' }} marked tile{{ game.mode === 'walk' ? ', or a + to explore' : '' }}.<template v-if="!phone"> The number is how many steps it takes.</template></p>
             </template>
             <p v-else>No steps left. You can still use this tile.</p>
             <div class="row">
@@ -493,19 +525,19 @@ const App = {
 
           <p v-if="game.phase === 'place' && busy">Drawing a tile…</p>
           <template v-else-if="game.phase === 'place'">
-            <div class="fight"><TilePreview :card="hand.card" :rot="ghost ? ghost.rot : rot"/><div><h3>{{ theme.tiles[hand.card.kind] }}</h3>
-              <p>{{ !ghost ? 'Drag it from your hand to the map, or pick a +.' : ghost.count > 1 ? 'Click the tile to turn it, or pick another spot.' : 'It fits one way here.' }}</p></div></div>
+            <div class="fight"><TilePreview v-if="!phone" :card="hand.card" :rot="ghost ? ghost.rot : rot"/><div><h3>{{ theme.tiles[hand.card.kind] }}</h3>
+              <p>{{ !ghost ? 'Drag it from your hand to the map, or pick a +.' : ghost.count > 1 ? tap + ' the tile to turn it, or pick another spot.' : 'It fits one way here.' }}</p></div></div>
             <div v-if="handTiles.length > 1" class="row"><button v-for="(o, i) in handTiles" :key="i" :aria-pressed="option === i" @click="option = i">Tile {{ i + 1 }}: {{ theme.tiles[o.card.kind] }}</button></div>
-            <div class="row"><button v-if="!ghost || ghost.count > 1" @click="rotate">Rotate (R)</button><button v-if="ghost" class="primary next" @click="place">Place tile (Enter)</button></div>
+            <div class="row"><button v-if="!ghost || ghost.count > 1" @click="rotate">Rotate<kbd> (R)</kbd></button><button v-if="ghost" class="primary next" @click="place">Place tile<kbd> (Enter)</kbd></button></div>
           </template>
 
           <template v-if="fight">
             <div class="fight"><Icon kind="token" :id="fight.guardian"/><div><h3>{{ theme.tokens[fight.guardian] }}</h3>
               <p>Total more than {{ fight.strength }} to win. Reward: {{ theme.items[fight.loot] }}</p></div></div>
-            <div v-if="fight.dice" class="dice" :class="{ rolling }"><Die v-for="(d, i) in rolling ?? fight.dice" :key="i" :value="d"/></div>
+            <div class="result"><div v-if="fight.dice" class="dice" :class="{ rolling }"><Die v-for="(d, i) in rolling ?? fight.dice" :key="i" :value="d"/></div>
             <p v-if="rolling">Rolling…</p>
-            <template v-else>
-            <ul class="sum"><li v-for="p in fight.parts" :key="p.id">{{ theme.parts[p.id] }} <b>{{ p.id === 'dice' ? p.value : '+' + p.value }}</b></li></ul>
+            <ul v-else class="sum"><li v-for="p in fight.parts" :key="p.id">{{ theme.parts[p.id] }} <b>{{ p.id === 'dice' ? p.value : '+' + p.value }}</b></li></ul></div>
+            <template v-if="!rolling">
             <p v-if="fight.dice" class="outcome" :class="fight.outcome"><strong>{{ fight.total }}</strong> against {{ fight.strength }}:
               {{ { win: 'you win', tie: 'a tie, no damage', lose: 'you lose 1 health' }[fight.outcome] }}</p>
             <div v-if="oneShots.length" class="one-shots"><p>Use up a weapon? It works once.</p>
@@ -529,21 +561,31 @@ const App = {
         </template>
       </section>
 
+      <template v-if="!phone">
       <section class="players" aria-label="Players"><PlayerSheet v-for="s in sheets" :key="s.player.explorer" :player="s.player" :active="s.i === game.current" :has-static="game.staticOn === s.i" :bonus="s.bonus"/></section>
       <section class="log"><h3>Log</h3><ul><li v-for="(m, i) in messages" :key="game.log.length - i">{{ text(m) }}</li></ul></section>
       <footer class="row"><span>Round {{ game.round }}</span>
         <button @click="unfold('showHelp')" :aria-expanded="showHelp">Rules</button>
         <button @click="unfold('showThemes')" :aria-expanded="showThemes">Theme</button><button :disabled="busy" @click="quit">Menu</button></footer>
       <ThemePicker v-if="showThemes" :disabled="busy"/>
-      <section v-if="showHelp" class="help">
-        <p v-if="game.mode === 'free'"><b>Your turn.</b> Draw a tile and lay it anywhere it connects. A room gets a token at once. Then walk up to {{ RULES.steps }} steps along open paths. An enemy blocks the way until it is beaten.</p>
-        <p><b>Goal.</b> {{ theme.say.goal }}</p>
-        <p><b>The game ends</b> {{ theme.say.ending }}</p>
-        <p><b>Fight.</b> {{ theme.say.fight }}</p>
-        <p><b>Your turn ends</b> {{ theme.say.ends }}</p>
-        <p><b>{{ theme.say.gates }}</b> {{ theme.say.gatesHelp }}</p>
-      </section>
+      <Rules v-if="showHelp" :mode="game.mode"/>
+      </template>
     </aside>
+    <dialog v-if="phone && drawer !== null" ref="drawer" class="drawer" :aria-label="drawer === 'menu' ? 'Menu' : 'Player sheet'" @close="drawer = null" @click.self="$refs.drawer.close()">
+      <div class="drawer-body">
+        <div class="drawer-bar"><h2>{{ drawer === 'menu' ? 'Round ' + game.round : 'Player sheet' }}</h2><button @click="$refs.drawer.close()">Close</button></div>
+        <template v-if="drawer === 'menu'">
+          <section v-if="messages.length" class="log"><h3>Log</h3><ul><li v-for="(m, i) in messages" :key="game.log.length - i">{{ text(m) }}</li></ul></section>
+          <h3>Rules</h3><Rules :mode="game.mode"/>
+          <ThemePicker/>
+          <button @click="quit">Back to the start screen</button>
+        </template>
+        <template v-else>
+          <div class="chips"><PlayerChip v-for="(p, i) in game.players" :key="p.explorer" :player="p" :active="i === drawer" :has-static="game.staticOn === i" @click="drawer = i"/></div>
+          <PlayerSheet v-for="s in sheets.filter((s) => s.i === drawer)" :key="s.i" full :player="s.player" :active="s.i === game.current" :has-static="game.staticOn === s.i" :bonus="s.bonus"/>
+        </template>
+      </div>
+    </dialog>
     <div v-for="f in flyers" :key="f.id" :id="'flyer-' + f.id" class="flyer" aria-hidden="true"><div class="card"><div class="face" v-html="f.back"></div><div class="face front" v-html="f.front"></div></div></div>
     <div v-if="held && !ghost" class="held" :style="{ transform: 'translate(' + (held.x - 48) + 'px,' + (held.y - 48) + 'px)' }"><TilePreview :card="hand.card" :rot="rot"/></div>
   </div>`,
