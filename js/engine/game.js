@@ -30,6 +30,7 @@ export function createGame({ players, seed = Date.now(), mode = RULES.tileLaying
     players: players.map((p) => ({
       name: p.name,
       explorer: p.explorer,
+      bot: Boolean(p.bot), // played by the computer, see bot.js
       x: 0,
       y: 0,
       trail: [[0, 0]], // where this player walked, used to step back after a fight

@@ -2,7 +2,7 @@
 // Usage: node tools/simulate.js [games]
 import { createGame, apply } from '../js/engine/game.js';
 import { EXPLORERS } from '../js/data/rules.js';
-import { decide } from './bot.js';
+import { decide } from '../js/engine/bot.js';
 
 const GAMES = Number(process.argv[2] ?? 600);
 const MAX_ROUNDS = 300;

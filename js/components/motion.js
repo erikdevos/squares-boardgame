@@ -15,6 +15,9 @@ export async function wait(ms) {
   if (!hurried && !reduced()) await until(ms, () => {});
 }
 
+// Time to read what the computer does. Unlike wait() it stays when motion is switched off.
+export const pause = (ms) => until(hurried ? 0 : ms, () => {});
+
 function until(ms, onHurry, other) {
   return new Promise((resolve) => {
     const done = () => { clearTimeout(timer); running.delete(entry); resolve(); };

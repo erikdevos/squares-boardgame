@@ -2,10 +2,11 @@ import { createApp, nextTick } from '../vendor/vue.esm-browser.prod.js';
 import { theme, THEMES, itemId } from './theme/theme.js';
 import { RULES, EXPLORERS, GUARDIANS, SINGLE_USE } from './data/rules.js';
 import { createGame, apply, legalActions, reachable, currentPlayer, fightParts, fightTotal, lastTurn, toolBonus } from './engine/game.js';
+import { decide } from './engine/bot.js';
 import { DIRS, exits } from './engine/board.js';
 import { tilePicture, tileBackPicture, tileBackArt, tokenPicture, tokenBackPicture, tokenBackArt, itemPicture } from './theme/art.js';
 import { Icon, Die, PlayerSheet, PlayerChip, Rules, Skills, TilePreview, Bag, ThemePicker } from './components/parts.js';
-import { play, wait, hurry, calm, reduced } from './components/motion.js';
+import { play, wait, pause, hurry, calm, reduced } from './components/motion.js';
 import { Board } from './components/board.js';
 
 const SAVE = 'lanternfall-save-2';
@@ -37,6 +38,12 @@ const VERDICTS = {
   lose: { text: 'You lose 1 health', icon: 'M9 17L2 10A4.700 4.700 0 0 1 9 4L7.500 8L10.500 11ZM11 17L18 10A4.700 4.700 0 0 0 11.500 3.800L10 7.800L13 10.800Z' },
 };
 
+const BOT_VERDICTS = { win: { text: 'The computer wins' }, lose: { text: 'It loses 1 health' } };
+
+// How long you can look at things before the computer goes on, in milliseconds.
+const BOT_PACE = { move: 380, roll: 800, reroll: 900, flare: 900, blast: 900, stoke: 900, resolve: 1200, static: 900, leave: 900 };
+const BOT_PAUSE = 600; // before everything else
+
 const App = {
   components: { Icon, Die, PlayerSheet, PlayerChip, Rules, Skills, TilePreview, Bag, ThemePicker, Board },
   data: () => ({
@@ -44,7 +51,7 @@ const App = {
     defs: THEMES.map((t) => t.art.defs ?? '').join(''), // gradients, shared by all drawings
     game: null,
     saved: load(),
-    seats: [{ name: 'Player 1', explorer: 'surveyor' }, { name: 'Player 2', explorer: 'gambler' }],
+    seats: [{ name: 'Player 1', explorer: 'surveyor', bot: false }, { name: 'Computer', explorer: 'gambler', bot: true }],
     option: 0,
     mode: RULES.tileLaying,
     rot: 0, // how the player holds the new tile
@@ -71,11 +78,17 @@ const App = {
     me() { return currentPlayer(this.game); },
     info() { return theme.explorers[this.me.explorer]; },
     actions() { return legalActions(this.game); },
+    // The computer's turn: you can look around, but not touch its things.
+    botTurn() { return Boolean(this.game) && this.game.phase !== 'over' && Boolean(this.me.bot); },
+    botDoes() {
+      if (this.reveal) return 'Reaches into the token bag…';
+      return { draw: 'Reaches into the tile bag…', place: 'Lays a tile…', loot: 'Leaves something behind…', static: 'Picks someone to curse…' }[this.game.phase] ?? 'Is on the move…';
+    },
     tap() { return this.touch ? 'Tap' : 'Click'; },
     gear() { return [...this.me.tools.map((value) => itemId({ type: 'tool', value })), ...this.me.charges, ...Array(this.me.keys).fill('key')]; },
     here() { return this.game.tiles[`${this.me.x},${this.me.y}`]; },
     targets() {
-      if (this.walking || this.busy || this.reveal) return [];
+      if (this.walking || this.busy || this.reveal || this.botTurn) return [];
       if (this.hand) {
         return this.hand.spots.filter((s) => s !== this.ghost?.spot).map(({ x, y }) => ({ type: 'spot', x, y }));
       }
@@ -94,7 +107,7 @@ const App = {
     },
     verdict() {
       const f = this.fight;
-      return f?.dice && !this.rolling && this.counted === null ? { outcome: f.outcome, ...VERDICTS[f.outcome] } : null;
+      return f?.dice && !this.rolling && this.counted === null ? { outcome: f.outcome, ...VERDICTS[f.outcome], ...(this.botTurn && BOT_VERDICTS[f.outcome]) } : null;
     },
     // The tile in your hand, and the ghost of it on the map once a spot is chosen.
     hand() {
@@ -181,6 +194,7 @@ const App = {
       if (!g) return;
       if (g.phase === 'over') localStorage.removeItem(SAVE);
       else localStorage.setItem(SAVE, JSON.stringify(g));
+      this.playBot();
     },
   },
   mounted() {
@@ -203,7 +217,7 @@ const App = {
     itemId,
     capital: (text) => text[0].toUpperCase() + text.slice(1),
     start() {
-      const players = this.seats.map((s, i) => ({ ...s, name: s.name.trim() || `Player ${i + 1}` }));
+      const players = this.seats.map((s, i) => ({ ...s, name: s.name.trim() || `${s.bot ? 'Computer' : 'Player'} ${i + 1}` }));
       this.game = Object.freeze(createGame({ players, mode: this.mode }));
     },
     resume() { this.game = this.saved; },
@@ -245,13 +259,31 @@ const App = {
       await nextTick();
       if (this[panel]) document.querySelector(panel === 'showHelp' ? 'aside .help' : 'aside .themes').scrollIntoView({ block: 'nearest' });
     },
-    quit() {
+    async quit() {
+      if (this.busy) { // only during the computer's turn: let the pieces land first
+        hurry();
+        await this.shown;
+        await nextTick(); // the last move is saved by now
+      }
       this.reveal = null;
       this.drawer = null;
       this.saved = load();
       this.game = null;
     },
-    addSeat() { this.seats.push({ name: `Player ${this.seats.length + 1}`, explorer: this.openSeats[0] }); },
+    // The first free name: Player 1, Player 2, or Computer, Computer 2.
+    freeName(bot) {
+      const names = ['', 2, 3, 4].map((n) => (bot ? `Computer ${n}`.trim() : `Player ${n || 1}`));
+      return names.find((name) => !this.seats.some((s) => s.name === name));
+    },
+    addSeat() { // one more of what your last opponent is
+      const { bot } = this.seats.at(-1);
+      this.seats.push({ name: this.freeName(bot), explorer: this.openSeats[0], bot });
+    },
+    setBot(seat, bot) { // a name you typed yourself stays
+      if (seat.bot === bot) return;
+      seat.bot = bot;
+      if (/^((Player|Computer)( \d)?)?$/.test(seat.name.trim())) seat.name = this.freeName(bot);
+    },
     choose(seat, explorer) { // taking someone's explorer swaps the two
       const other = this.seats.find((s) => s.explorer === explorer);
       if (other) other.explorer = seat.explorer;
@@ -272,7 +304,7 @@ const App = {
       return spot.rotations[0];
     },
     rotate() {
-      if (!this.hand || this.busy) return;
+      if (!this.hand || this.busy || this.botTurn) return;
       this.rot = this.ghost
         ? this.fitting(this.hand.card, this.ghost.spot, (this.ghost.rot + 1) % 4) : (this.rot + 1) % 4;
     },
@@ -280,8 +312,11 @@ const App = {
     // ---------- things that happen on the table ----------
 
     // Runs one sequence at a time. A click anywhere hurries it along.
-    async show(sequence) {
-      if (this.busy) return;
+    show(sequence) {
+      if (!this.busy) this.shown = this.run(sequence);
+      return this.shown;
+    },
+    async run(sequence) {
       this.busy = true;
       try { await sequence(); } finally {
         calm();
@@ -393,18 +428,59 @@ const App = {
     },
     resolve() {
       const { outcome, guardian, strength, loot } = this.fight;
-      if (outcome !== 'win') this.act({ type: 'resolve' });
-      else this.take({ type: 'resolve' }, tokenPicture(guardian, strength), itemPicture(loot === 'treasure' ? 'vault' : loot), GUARDIANS[guardian].loot.type);
+      if (outcome !== 'win') return this.act({ type: 'resolve' });
+      return this.take({ type: 'resolve' }, tokenPicture(guardian, strength), itemPicture(loot === 'treasure' ? 'vault' : loot), GUARDIANS[guardian].loot.type);
     },
-    open() { this.take({ type: 'open' }, tokenPicture('vault'), itemPicture('vault'), 'treasure'); },
+    open() { return this.take({ type: 'open' }, tokenPicture('vault'), itemPicture('vault'), 'treasure'); },
     pickup(action) {
       const art = itemPicture(itemId(action.item));
-      this.take(action, art, art, action.item.type);
+      return this.take(action, art, art, action.item.type);
+    },
+
+    // ---------- the computer ----------
+
+    // Plays on until it is a person's turn, with the same moves over the table as yours.
+    async playBot() {
+      if (this.botPlays || !this.botTurn) return;
+      this.botPlays = true;
+      try {
+        while (this.botTurn) await this.botStep();
+      } finally {
+        this.botPlays = false;
+        calm();
+        this.guardEnd();
+      }
+    },
+    async botStep() {
+      await this.shown; // your own last move may still be going on
+      const { game } = this;
+      if (!this.botTurn) return;
+      if (this.reveal) {
+        await pause(BOT_PAUSE);
+        if (this.game === game) await this.grabToken();
+        return;
+      }
+      const action = decide(game);
+      const { type } = action;
+      if (type === 'place') { // hold the tile over its spot first
+        await pause(BOT_PAUSE);
+        if (this.game !== game) return;
+        Object.assign(this, { option: action.option, rot: action.rot, spot: action });
+      }
+      await pause(BOT_PACE[type] ?? BOT_PAUSE);
+      if (this.game !== game) return; // you went back to the menu meanwhile
+      if (type === 'draw' || type === 'explore') await this.draw(action);
+      else if (type === 'place') this.place();
+      else if (type === 'roll' || type === 'reroll') await this.roll(type);
+      else if (type === 'resolve') await this.resolve();
+      else if (type === 'open') await this.open();
+      else if (type === 'pickup') await this.pickup(action);
+      else this.act(action);
     },
 
     // Pick the tile up from your hand and drag it over the map; it snaps to every spot where it fits.
     lift(e, i) {
-      if (this.busy || e.button) return;
+      if (this.busy || this.botTurn || e.button) return;
       this.option = i;
       const start = { x: e.clientX, y: e.clientY };
       const above = e.pointerType === 'mouse' ? 0 : 60; // your finger must not cover the tile
@@ -428,7 +504,7 @@ const App = {
       window.addEventListener('pointercancel', drop);
     },
     tapHand(i) { // a click turns the tile, or takes the other one
-      if (this.dropped || this.busy) return;
+      if (this.dropped || this.busy || this.botTurn) return;
       if (this.option !== i) this.option = i;
       else this.rotate();
     },
@@ -459,7 +535,7 @@ const App = {
       if (e.key === 'Escape') { this.showHelp = false; this.showThemes = false; return; }
       const letter = e.key.toLowerCase();
       const onButton = e.target.tagName === 'BUTTON';
-      if (this.busy) {
+      if (this.busy || this.botTurn) {
         if (!e.repeat && (letter === 'd' || (e.key === 'Enter' && !onButton))) hurry();
         return;
       }
@@ -493,6 +569,7 @@ const App = {
     <p v-if="saved"><button class="primary" @click="resume">Continue saved game</button></p>
     <section v-for="(seat, i) in seats" :key="i" class="seat" :style="{ '--who': theme.explorers[seat.explorer].color }">
       <div class="seat-head"><label>Name <input v-model="seat.name" maxlength="18"></label>
+        <div class="played-by" role="group" :aria-label="'Who plays ' + seat.name"><button :aria-pressed="!seat.bot" @click="setBot(seat, false)">Person</button><button :aria-pressed="seat.bot" @click="setBot(seat, true)">Computer</button></div>
         <button v-if="seats.length > RULES.minPlayers" @click="seats.splice(i, 1)">Remove</button></div>
       <div class="cast" role="group" :aria-label="theme.say.cast + ' for ' + seat.name">
         <button v-for="e in EXPLORERS" :key="e" :aria-pressed="seat.explorer === e" @click="choose(seat, e)"><Icon kind="pawn" :id="e"/>{{ theme.explorers[e].name }}</button></div>
@@ -506,10 +583,10 @@ const App = {
       <button @click="randomise">{{ theme.say.random }}</button><button class="primary" @click="start">Start new game</button></p>
   </main>
 
-  <div v-else class="game" :class="{ sizing, focused }" :style="{ '--side': sideNow + 'px' }" @pointerdown.capture="busy && hurry()">
+  <div v-else class="game" :class="{ sizing, focused }" :style="{ '--side': sideNow + 'px' }" @pointerdown.capture="(busy || botTurn) && hurry()">
     <nav v-if="phone" class="chips" aria-label="Players">
-      <PlayerChip v-for="(p, i) in game.players" :key="p.explorer" :player="p" :active="i === game.current && game.phase !== 'over'" :has-static="game.staticOn === i" :disabled="busy" @click="drawer = i"/>
-      <button class="more" aria-label="Menu: log, rules and theme" :disabled="busy" @click="drawer = 'menu'"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5H18M2 10H18M2 15H18"/></svg></button></nav>
+      <PlayerChip v-for="(p, i) in game.players" :key="p.explorer" :player="p" :active="i === game.current && game.phase !== 'over'" :has-static="game.staticOn === i" :disabled="busy && !botTurn" @click="drawer = i"/>
+      <button class="more" aria-label="Menu: log, rules and theme" :disabled="busy && !botTurn" @click="drawer = 'menu'"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5H18M2 10H18M2 15H18"/></svg></button></nav>
     <Board ref="board" :game="game" :bare="focused" :targets="targets" :ghost="busy ? null : ghost" :reveal="reveal" :hidden="reveal ? reveal.x + ',' + reveal.y : hidden" @pick="pick" @rotate="rotate">
       <p v-if="phone && messages.length" class="ticker" aria-hidden="true">{{ text(messages[0]) }}</p>
       <div class="table">
@@ -519,15 +596,15 @@ const App = {
             <TilePreview :card="o.card" :rot="i === option ? (ghost ? ghost.rot : rot) : 0"/></button>
         </div>
         <div class="bags">
-          <Bag ref="tileBag" id="tiles" :label="theme.bags.tiles" :count="game.deck.length" :ready="!busy && Boolean(can('draw'))" @grab="draw({ type: 'draw' })"/>
-          <Bag ref="tokenBag" id="tokens" :label="theme.bags.tokens" :count="game.bag.length + (reveal ? 1 : 0)" :ready="!busy && Boolean(reveal)" @grab="grabToken"/>
+          <Bag ref="tileBag" id="tiles" :label="theme.bags.tiles" :count="game.deck.length" :ready="!busy && !botTurn && Boolean(can('draw'))" @grab="draw({ type: 'draw' })"/>
+          <Bag ref="tokenBag" id="tokens" :label="theme.bags.tokens" :count="game.bag.length + (reveal ? 1 : 0)" :ready="!busy && !botTurn && Boolean(reveal)" @grab="grabToken"/>
         </div>
       </div>
     </Board>
     <div class="grip" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Width of the side panel" :aria-valuenow="sideNow" :aria-valuemin="sideMin" :aria-valuemax="room"
       title="Drag to resize, double-click to reset" @pointerdown="grip" @dblclick="resetSide" @keydown="gripKey"></div>
     <aside>
-      <section ref="turn" class="turn" :style="{ '--who': info.color }" aria-live="polite" :inert="busy">
+      <section ref="turn" class="turn" :style="{ '--who': info.color }" aria-live="polite" :inert="busy || botTurn">
         <template v-if="game.phase === 'over'">
           <h2>{{ winners }}</h2><p>{{ game.ending === 'boss' ? theme.say.endBoss : theme.say.endTiles }}</p>
           <ol class="ranking"><li v-for="r in game.ranking" :key="r.player"><Icon kind="pawn" :id="game.players[r.player].explorer"/><b>{{ game.players[r.player].name }}</b> <span>{{ r.points }} {{ r.points === 1 ? theme.say.chest : theme.say.chests }}, {{ r.health }} health</span></li></ol>
@@ -541,7 +618,8 @@ const App = {
           <ol v-if="stages.length" class="stages"><li v-for="s in stages" :key="s.name" :class="{ now: s.now, done: s.done }" :aria-current="s.now ? 'step' : null">{{ s.name }}</li></ol>
 
           <p v-if="final" class="final">{{ theme.say.lastTurn }}</p>
-          <template v-if="reveal"><p>You laid a room. Reach into the token bag to find out what is inside.</p>
+          <p v-if="botTurn && !fight" class="bot-does">{{ botDoes }}</p>
+          <template v-else-if="reveal"><p>You laid a room. Reach into the token bag to find out what is inside.</p>
             <div class="row"><button class="primary next" @click="grabToken">Grab a token<kbd> (D)</kbd></button></div></template>
           <template v-else>
           <template v-if="game.phase === 'draw'"><p>Reach into the tile bag to extend the map.</p>
@@ -577,13 +655,13 @@ const App = {
             <div class="duel" :class="verdict?.outcome">
               <div class="dice" :class="{ rolling, blank: !fight.dice, landed: fight.dice && !rolling }"><Die v-for="(d, i) in rolling ?? fight.dice ?? [0, 0]" :key="i" :value="d"/></div>
               <div class="score" aria-hidden="true">
-                <span class="mine"><small>You</small><b :key="tally">{{ tally }}</b></span><i>against</i>
+                <span class="mine"><small>{{ me.bot ? 'Computer' : 'You' }}</small><b :key="tally">{{ tally }}</b></span><i>against</i>
                 <span class="theirs"><small>Enemy</small><b>{{ fight.strength }}</b></span></div>
               <ul class="sum"><li v-for="p in shownParts" :key="p.id">{{ theme.parts[p.id] }} <b>{{ p.id === 'dice' ? p.value : '+' + p.value }}</b></li></ul>
               <p v-if="verdict" :key="verdict.outcome" class="verdict"><svg viewBox="0 0 20 20" aria-hidden="true"><path :d="verdict.icon"/></svg><span class="unseen">{{ fight.total }} against {{ fight.strength }}: </span>{{ verdict.text }}</p>
               <p v-else class="verdict open">{{ rolling ? 'Rolling…' : fight.dice ? 'Adding up…' : needed }}</p>
             </div>
-            <div v-if="!busy" class="choices">
+            <div v-if="!busy && !botTurn" class="choices">
             <div v-if="oneShots.length" class="one-shots"><p>Use up a weapon? It works once.</p>
               <button v-for="w in oneShots" :key="w.id" class="with-icon" :class="{ 'primary next': w.finishes }" @click="act({ type: w.id })"><Icon kind="item" :id="w.id"/><span>{{ theme.items[w.id] }}{{ w.count > 1 ? ' (you have ' + w.count + ')' : '' }}<small>makes {{ w.total }}{{ w.wins ? ': you win' : w.total === fight.strength ? ': a tie' : ', still short' }}</small></span></button></div>
             <div class="row">
@@ -610,8 +688,8 @@ const App = {
       <section class="log"><h3>Log</h3><ul><li v-for="(m, i) in messages" :key="game.log.length - i">{{ text(m) }}</li></ul></section>
       <footer class="row"><span>Round {{ game.round }}</span>
         <button @click="unfold('showHelp')" :aria-expanded="showHelp">Rules</button>
-        <button @click="unfold('showThemes')" :aria-expanded="showThemes">Theme</button><button :disabled="busy" @click="quit">Menu</button></footer>
-      <ThemePicker v-if="showThemes" :disabled="busy"/>
+        <button @click="unfold('showThemes')" :aria-expanded="showThemes">Theme</button><button :disabled="busy && !botTurn" @click="quit">Menu</button></footer>
+      <ThemePicker v-if="showThemes" :disabled="busy && !botTurn"/>
       <Rules v-if="showHelp" :mode="game.mode"/>
       </template>
     </aside>

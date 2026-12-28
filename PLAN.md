@@ -158,7 +158,7 @@ tests/
 - [x] **Endings.** Boss beaten or tiles run out, with a score screen.
 - [ ] **Balance, last.** Two rounds done after playtests (first no keys, then too many keys and chests). See below.
 
-Not in version 1: online play, computer opponents, accounts, sound, undo.
+Not in version 1: online play, accounts, sound, undo.
 
 ### Notes for balancing
 
@@ -191,7 +191,7 @@ The first version uses these defaults. All of them can still change.
 | Choice | Default |
 | --- | --- |
 | Framework | Vue 3, no build step |
-| Players | 2 to 4 on one device |
+| Players | 2 to 4 on one device, each a person or the computer. Default: you against one computer |
 | Language on screen | English, with all texts in one file |
 | Main device | Laptop, tablet, and phones held upright |
 | Choosing explorers | Players choose, with a random button |

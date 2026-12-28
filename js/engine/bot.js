@@ -1,8 +1,9 @@
-// A simple player for simulations: decide(state) picks one legal action. It avoids bad odds
-// while there are tiles left; after that it takes any chance to win.
-import { legalActions, currentPlayer, fightTotal, toolBonus, hasAbility, score } from '../js/engine/game.js';
-import { tileAt, neighbours, hasExit, opposite, key } from '../js/engine/board.js';
-import { GUARDIANS, SINGLE_USE } from '../js/data/rules.js';
+// The computer player, in the game and in simulations: decide(state) picks one legal action. It
+// avoids bad odds while there are tiles left; after that it takes any chance to win. It never peeks
+// into the bags: it only counts how many tiles are left.
+import { legalActions, currentPlayer, fightTotal, toolBonus, hasAbility, score } from './game.js';
+import { tileAt, neighbours, hasExit, opposite, key } from './board.js';
+import { GUARDIANS, SINGLE_USE } from '../data/rules.js';
 
 function winChance(bonus, strength) {
   let wins = 0;
